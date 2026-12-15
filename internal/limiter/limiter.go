@@ -132,11 +132,13 @@ func (lc *limitChecker) Read(p []byte) (int, error) {
 	}
 
 	read, err := lc.ReadCloser.Read(p)
-	if err != nil {
-		return read, err
+	if read > 0 {
+		lc.status.Bytes += int64(read)
 	}
 
-	lc.status.Bytes += int64(read)
+	if elapsed := time.Since(lc.status.Start).Seconds(); elapsed > 0 {
+		lc.status.AvgRate = int(float64(lc.status.Bytes) / elapsed)
+	}
 
 	if lc.status.TotalBytes > 0 {
 		// bytes read may be greater than filesize due to MIME multipart headers in body. Reset to filesize
@@ -144,11 +146,14 @@ func (lc *limitChecker) Read(p []byte) (int, error) {
 			lc.status.Bytes = lc.status.TotalBytes
 		}
 		lc.status.Progress = fmt.Sprintf("%.1f%%", float64(lc.status.Bytes)/float64(lc.status.TotalBytes)*100)
-		lc.status.TimeRem = time.Duration(float64(lc.status.TotalBytes-lc.status.Bytes)/float64(lc.status.AvgRate)) * time.Second
+		if lc.status.AvgRate > 0 {
+			lc.status.TimeRem = time.Duration(float64(lc.status.TotalBytes-lc.status.Bytes)/float64(lc.status.AvgRate)) * time.Second
+		} else {
+			lc.status.TimeRem = 0
+		}
 	} else {
 		lc.status.Progress = "n/a"
 	}
-	lc.status.AvgRate = int(float64(lc.status.Bytes) / time.Since(lc.status.Start).Seconds())
 
 	return read, err
 }
@@ -249,7 +254,7 @@ func (t *LimitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.transport.RoundTrip(r)
 	if err == nil {
 		slog.Debug("response status", "code", resp.StatusCode)
-		if resp.Body != nil {
+		if resp.Body != nil && slog.Default().Enabled(r.Context(), slog.LevelDebug) {
 			respBytes, err := httputil.DumpResponse(resp, true)
 			if err != nil {
 				slog.Debug("error reading response", "err", err)

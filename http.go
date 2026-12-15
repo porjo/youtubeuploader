@@ -35,9 +35,9 @@ type VideoMeta struct {
 
 	// status
 	PrivacyStatus          string `json:"privacyStatus,omitempty"`
-	Embeddable            *bool   `json:"embeddable,omitempty"`
+	Embeddable             *bool  `json:"embeddable,omitempty"`
 	License                string `json:"license,omitempty"`
-	PublicStatsViewable   *bool   `json:"publicStatsViewable,omitempty"`
+	PublicStatsViewable    *bool  `json:"publicStatsViewable,omitempty"`
 	PublishAt              Date   `json:"publishAt,omitempty"`
 	MadeForKids            bool   `json:"madeForKids,omitempty"`
 	ContainsSyntheticMedia bool   `json:"containsSyntheticMedia,omitempty"`
@@ -86,10 +86,13 @@ func (plx *Playlistx) AddVideoToPlaylist(service *youtube.Service, videoID strin
 		}
 
 		for _, pl := range playlistResponse.Items {
-			if pl.Id == plx.Id || pl.Snippet.Title == plx.Title {
+			if (plx.Id != "" && pl.Id == plx.Id) || (plx.Title != "" && pl.Snippet.Title == plx.Title) {
 				playlist = pl
 				break
 			}
+		}
+		if playlist != nil {
+			break
 		}
 
 		// retrieve the next page of results or exit the loop if done
