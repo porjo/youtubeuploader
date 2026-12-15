@@ -171,8 +171,13 @@ func LoadVideoMeta(config Config) (*VideoMeta, *youtube.Video, error) {
 	if video.Status.PrivacyStatus == "" {
 		video.Status.PrivacyStatus = config.Privacy
 	}
-	if video.Snippet.Tags == nil && strings.Trim(config.Tags, "") != "" {
-		video.Snippet.Tags = strings.Split(config.Tags, ",")
+	if video.Snippet.Tags == nil && strings.TrimSpace(config.Tags) != "" {
+		for _, tag := range strings.Split(config.Tags, ",") {
+			tag = strings.TrimSpace(tag)
+			if tag != "" {
+				video.Snippet.Tags = append(video.Snippet.Tags, tag)
+			}
+		}
 	}
 	if video.Snippet.Title == "" {
 		video.Snippet.Title = config.Title
