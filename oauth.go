@@ -16,6 +16,8 @@ package youtubeuploader
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,6 +26,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +64,7 @@ var (
 type CallbackStatus struct {
 	code  string
 	state string
+	err   error
 }
 
 // Cache specifies the methods that implement a Token cache.
@@ -156,60 +160,79 @@ func readConfig(scopes []string) (*oauth2.Config, error) {
 
 // startCallbackWebServer starts a web server that listens on http://localhost:8080.
 // The webserver waits for an oauth code in the three-legged auth flow.
-func startCallbackWebServer(ctx context.Context, oAuthPort int) (callbackCh chan CallbackStatus, err error) {
+func startCallbackWebServer(ctx context.Context, oAuthPort int, callbackPath string) (chan CallbackStatus, error) {
+	callbackCh := make(chan CallbackStatus, 1)
 
-	quitChan := make(chan struct{})
-	defer close(quitChan)
-
-	var srv http.Server
-
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", oAuthPort))
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", oAuthPort))
 	if err != nil {
 		return nil, err
 	}
 
+	var srv http.Server
+	done := make(chan struct{})
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			close(done)
+			go func() {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := srv.Shutdown(shutdownCtx); err != nil {
+					log.Printf("Callback server shutdown error: %s\n", err)
+				}
+				_ = listener.Close()
+			}()
+		})
+	}
+
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if callbackPath != "" && r.URL.Path != callbackPath {
+			http.NotFound(w, r)
+			return
+		}
 		code := r.FormValue("code")
 		state := r.FormValue("state")
-		if code != "" && state != "" {
-			cbs := CallbackStatus{}
-			cbs.state = r.FormValue("state")
-			cbs.code = r.FormValue("code")
-			callbackCh <- cbs // send code to OAuth flow
-			fmt.Fprintf(w, "Received code: %v\r\nYou can now safely close this browser window.", cbs.code)
-			if f, ok := w.(http.Flusher); ok {
-				f.Flush()
-			}
-			err := srv.Shutdown(ctx)
-			if err != nil {
-				log.Printf("Callback server shutdown error: %s\n", err)
-			}
+		if code == "" || state == "" {
+			http.Error(w, "missing code or state", http.StatusBadRequest)
+			return
 		}
+		cbs := CallbackStatus{code: code, state: state}
+		fmt.Fprintf(w, "Received code: %v\r\nYou can now safely close this browser window.", cbs.code)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case callbackCh <- cbs:
+		default:
+		}
+		shutdown()
 	})
 
-	callbackCh = make(chan CallbackStatus)
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			log.Printf("callback server error: %s", err)
+		}
+	}()
 
-	// shutdown server on context timeout
+	// shutdown server on context timeout or cancellation
 	go func() {
 		timer := time.NewTimer(callbackTimeout)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
 			log.Printf("Timed out waiting for request to callback server: http://localhost:%d\n", oAuthPort)
-			err := srv.Shutdown(ctx)
-			if err != nil {
-				log.Printf("Callback server shutdown error: %s\n", err)
+			select {
+			case callbackCh <- CallbackStatus{err: fmt.Errorf("timed out waiting for OAuth callback on http://localhost:%d", oAuthPort)}:
+			default:
 			}
-		case <-quitChan:
-			return
-		}
-	}()
-
-	go func() {
-		defer close(callbackCh)
-		//if err := srv.ListenAndServe(); err != http.ErrServerClosed {
-		if err := srv.Serve(listener); err != nil {
-			log.Printf("callback server error: %s", err)
+			shutdown()
+		case <-done:
+		case <-ctx.Done():
+			select {
+			case callbackCh <- CallbackStatus{err: ctx.Err()}:
+			default:
+			}
+			shutdown()
 		}
 	}()
 
@@ -303,24 +326,33 @@ func BuildOAuthHTTPClient(ctx context.Context, scopes []string, oAuthPort int) (
 
 	// You must always provide a non-zero string and validate that it matches
 	// the state query parameter on your redirect callback
-	randState := fmt.Sprintf("st%d", time.Now().UnixNano())
+	randBytes := make([]byte, 32)
+	if _, err := rand.Read(randBytes); err != nil {
+		return nil, fmt.Errorf("error generating OAuth state: %w", err)
+	}
+	randState := "st" + hex.EncodeToString(randBytes)
+
+	callbackPath := "/oauth2callback"
+	if u, err := url.Parse(config.RedirectURL); err == nil && u.Path != "" {
+		callbackPath = u.Path
+	}
 
 	// Start web server.
 	// This is how this program receives the authorization code
 	// when the browser redirects.
-	callbackCh, err := startCallbackWebServer(ctx, oAuthPort)
+	callbackCh, err := startCallbackWebServer(ctx, oAuthPort, callbackPath)
 	if err != nil {
 		return nil, err
 	}
 
-	url := config.AuthCodeURL(randState, oauth2.AccessTypeOffline, oauth2.ApprovalForce)
+	authURL := config.AuthCodeURL(randState, oauth2.AccessTypeOffline, oauth2.ApprovalForce)
 
 	var cbs CallbackStatus
 
-	err = browser.OpenURL(url)
+	err = browser.OpenURL(authURL)
 	if err != nil {
 		fmt.Printf("Error opening URL: %s\n\n", err)
-		fmt.Printf("Visit the URL below to get a code. This program will pause until the site is visited.\n\n%s\n", url)
+		fmt.Printf("Visit the URL below to get a code. This program will pause until the site is visited.\n\n%s\n", authURL)
 	} else {
 		fmt.Println("Your browser has been opened to an authorization URL.",
 			" This program will resume once authorization has been provided.")
@@ -329,11 +361,14 @@ func BuildOAuthHTTPClient(ctx context.Context, scopes []string, oAuthPort int) (
 	// Wait for the web server to get the code.
 	cbs = <-callbackCh
 
+	if cbs.err != nil {
+		return nil, cbs.err
+	}
 	if cbs.state != randState {
 		return nil, fmt.Errorf("expecting state %q, received state %q", randState, cbs.state)
 	}
 
-	token, err = config.Exchange(context.TODO(), cbs.code)
+	token, err = config.Exchange(ctx, cbs.code)
 	if err != nil {
 		return nil, err
 	}
@@ -379,15 +414,31 @@ func IsInvalidGrant(err error) bool {
 
 // PutToken stores the token in the token cache
 func (f CacheFile) PutToken(tok *oauth2.Token) error {
-	file, err := os.OpenFile(string(f), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	dir := filepath.Dir(string(f))
+	base := filepath.Base(string(f))
+	tmp, err := os.CreateTemp(dir, base+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("CacheFile.PutToken: %w", err)
 	}
-	if err := json.NewEncoder(file).Encode(tok); err != nil {
-		file.Close()
+	tmpName := tmp.Name()
+	cleanup := func() {
+		tmp.Close()
+		os.Remove(tmpName)
+	}
+	if err := tmp.Chmod(0600); err != nil {
+		cleanup()
 		return fmt.Errorf("CacheFile.PutToken: %w", err)
 	}
-	if err := file.Close(); err != nil {
+	if err := json.NewEncoder(tmp).Encode(tok); err != nil {
+		cleanup()
+		return fmt.Errorf("CacheFile.PutToken: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("CacheFile.PutToken: %w", err)
+	}
+	if err := os.Rename(tmpName, string(f)); err != nil {
+		os.Remove(tmpName)
 		return fmt.Errorf("CacheFile.PutToken: %w", err)
 	}
 	return nil

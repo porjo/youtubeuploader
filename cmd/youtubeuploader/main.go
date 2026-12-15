@@ -129,7 +129,8 @@ func main() {
 	slog.Debug("youtubeuploader version", "version", appVersion)
 
 	if config.Title == "" {
-		config.Title = strings.ReplaceAll(filepath.Base(config.Filename), filepath.Ext(config.Filename), "")
+		base := filepath.Base(config.Filename)
+		config.Title = strings.TrimSuffix(base, filepath.Ext(base))
 	}
 
 	var limitRange limiter.LimitRange

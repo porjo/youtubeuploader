@@ -88,6 +88,10 @@ func LoadVideoMeta(config Config) (*VideoMeta, *youtube.Video, error) {
 		"PublicStatsViewable",
 	}
 
+	// Default to YouTube's defaults for fields that default to true.
+	video.Status.Embeddable = true
+	video.Status.PublicStatsViewable = true
+
 	// attempt to load from meta JSON, otherwise use values specified from command line flags
 	if config.MetaJSON != "" {
 		file, e := os.ReadFile(config.MetaJSON)
@@ -125,22 +129,20 @@ func LoadVideoMeta(config Config) (*VideoMeta, *youtube.Video, error) {
 		// status
 		if videoMeta.PrivacyStatus != "" {
 			video.Status.PrivacyStatus = videoMeta.PrivacyStatus
+		} else if config.Privacy != "" {
+			video.Status.PrivacyStatus = config.Privacy
 		}
 		if videoMeta.MadeForKids {
 			video.Status.SelfDeclaredMadeForKids = true
 		}
 		if videoMeta.Embeddable != nil {
 			video.Status.Embeddable = *videoMeta.Embeddable
-		} else {
-			video.Status.Embeddable = true
 		}
 		if videoMeta.License != "" {
 			video.Status.License = videoMeta.License
 		}
 		if videoMeta.PublicStatsViewable != nil {
 			video.Status.PublicStatsViewable = *videoMeta.PublicStatsViewable
-		} else {
-			video.Status.PublicStatsViewable = true
 		}
 		if videoMeta.ContainsSyntheticMedia {
 			video.Status.ContainsSyntheticMedia = true
@@ -169,8 +171,13 @@ func LoadVideoMeta(config Config) (*VideoMeta, *youtube.Video, error) {
 	if video.Status.PrivacyStatus == "" {
 		video.Status.PrivacyStatus = config.Privacy
 	}
-	if video.Snippet.Tags == nil && strings.Trim(config.Tags, "") != "" {
-		video.Snippet.Tags = strings.Split(config.Tags, ",")
+	if video.Snippet.Tags == nil && strings.TrimSpace(config.Tags) != "" {
+		for _, tag := range strings.Split(config.Tags, ",") {
+			tag = strings.TrimSpace(tag)
+			if tag != "" {
+				video.Snippet.Tags = append(video.Snippet.Tags, tag)
+			}
+		}
 	}
 	if video.Snippet.Title == "" {
 		video.Snippet.Title = config.Title
@@ -211,25 +218,29 @@ func Open(filename string, mediaType MediaType) (io.ReadCloser, int64, error) {
 	var filesize int64
 	var err error
 	if strings.HasPrefix(filename, "http") {
-		var resp *http.Response
-		resp, err = http.Head(filename)
+		var headResp *http.Response
+		headResp, err = http.Head(filename)
 		if err != nil {
 			return reader, 0, fmt.Errorf("error opening %q: %w", filename, err)
 		}
-		lenStr := resp.Header.Get("content-length")
+		lenStr := headResp.Header.Get("content-length")
+		headResp.Body.Close()
 		if lenStr != "" {
 			filesize, err = strconv.ParseInt(lenStr, 10, 64)
 			if err != nil {
-				return reader, filesize, err
+				return reader, filesize, fmt.Errorf("error parsing content-length for %q: %w", filename, err)
 			}
 		}
 
+		var resp *http.Response
 		resp, err = http.Get(filename)
 		if err != nil {
 			return reader, 0, fmt.Errorf("error opening %q: %w", filename, err)
 		}
-		// Go doc: When err is nil, resp always contains a non-nil resp.Body. Caller should close resp.Body when done reading from it.
-		defer resp.Body.Close()
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			resp.Body.Close()
+			return reader, 0, fmt.Errorf("error opening %q: unexpected HTTP status %s", filename, resp.Status)
+		}
 		if resp.ContentLength > 0 {
 			filesize = resp.ContentLength
 		}
@@ -246,6 +257,7 @@ func Open(filename string, mediaType MediaType) (io.ReadCloser, int64, error) {
 
 		fileInfo, err = file.Stat()
 		if err != nil {
+			file.Close()
 			return reader, 0, fmt.Errorf("error stat'ing %q: %w", filename, err)
 		}
 
@@ -253,10 +265,12 @@ func Open(filename string, mediaType MediaType) (io.ReadCloser, int64, error) {
 		buf := make([]byte, 512)
 		_, err = file.Read(buf)
 		if err != nil {
+			file.Close()
 			return reader, 0, fmt.Errorf("error reading %q: %w", filename, err)
 		}
 		_, err = file.Seek(0, 0)
 		if err != nil {
+			file.Close()
 			return reader, 0, fmt.Errorf("error reading %q: %w", filename, err)
 		}
 		contentType := http.DetectContentType(buf)

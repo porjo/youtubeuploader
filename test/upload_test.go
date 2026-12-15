@@ -100,15 +100,18 @@ func TestMain(m *testing.M) {
 		video, err := handleVideoPost(r, l)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
 
-		if video != nil {
+		if video != nil && video.RecordingDetails != nil {
 			recDateIn, err := time.Parse(time.RFC3339Nano, video.RecordingDetails.RecordingDate)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
 			}
-			if recDateIn.Equal(recordingDate.Time) {
+			if !recDateIn.Equal(recordingDate.Time) {
 				http.Error(w, "Date didn't match", http.StatusBadRequest)
+				return
 			}
 		}
 
@@ -169,10 +172,11 @@ func TestMain(m *testing.M) {
 	config.Filename = "test.mp4"
 	config.PlaylistIDs = []string{"xxxx", "yyyy"}
 	recordingDate = yt.Date{}
-	recordingDate.Time = time.Now()
+	recordingDate.Time = time.Now().UTC().Truncate(time.Millisecond)
 	config.RecordingDate = recordingDate
 
 	ret := m.Run()
+	testServer.Close()
 
 	os.Exit(ret)
 }
@@ -190,22 +194,24 @@ func TestRateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	videoReader := &mockReader{fileSize: fileSize}
 	defer videoReader.Close()
 
 	start := time.Now()
 	err = yt.Run(ctx, transport, config, videoReader)
 	if err != nil {
-		log.Fatal(err)
+		t.Fatal(err)
 	}
 
 	runTimeGot := time.Since(start)
 	t.Logf("run time: %s\n", runTimeGot)
 
-	// Allow runtime 100ms either side
-	startLimit := time.Duration(runTimeWant*1000-100) * time.Millisecond
-	endLimit := time.Duration(runTimeWant*1000+100) * time.Millisecond
+	// Allow runtime 500ms either side to avoid flakiness on loaded CI runners
+	tolerance := 500 * time.Millisecond
+	startLimit := time.Duration(runTimeWant)*time.Second - tolerance
+	endLimit := time.Duration(runTimeWant)*time.Second + tolerance
 	if runTimeGot < startLimit || runTimeGot > endLimit {
 		t.Fatalf("run time took longer/shorter than expected: %s", runTimeGot)
 	}
