@@ -31,7 +31,7 @@ import (
 const (
 	ytDateLayout        = "2006-01-02T15:04:05.000Z" // ISO 8601 (YYYY-MM-DDThh:mm:ss.sssZ)
 	inputDateLayout     = "2006-01-02"
-	inputDatetimeLayout = "2006-01-02T15:04:05-07:00"
+	inputDatetimeLayout = time.RFC3339 // accepts both "Z" and "+02:00" style offsets
 
 	UNKNOWN MediaType = iota
 	VIDEO

@@ -144,6 +144,14 @@ func TestDateParsing(t *testing.T) {
 		t.Errorf("dateTime = %s, want %s", dateTime.Time, want)
 	}
 
+	var utcDateTime yt.Date
+	if err := json.Unmarshal([]byte(`"2024-11-23T10:34:56Z"`), &utcDateTime); err != nil {
+		t.Fatalf("Unmarshal UTC datetime failed: %v", err)
+	}
+	if !utcDateTime.Time.Equal(want) {
+		t.Errorf("utcDateTime = %s, want %s", utcDateTime.Time, want)
+	}
+
 	var jsonDate yt.Date
 	if err := json.Unmarshal([]byte(`"2024-11-23"`), &jsonDate); err != nil {
 		t.Fatalf("Unmarshal date failed: %v", err)
