@@ -84,6 +84,22 @@ func TestLoadVideoMetaPublishAtUsesDefaultPrivacy(t *testing.T) {
 	}
 }
 
+func TestLoadVideoMetaPublishAtInPastPublishesNow(t *testing.T) {
+	publishAt := time.Now().UTC().Add(-1 * time.Hour).Format("2006-01-02T15:04:05-07:00")
+	config := yt.Config{
+		Privacy:  "private",
+		MetaJSON: writeMetaJSON(t, fmt.Sprintf(`{"publishAt":%q}`, publishAt)),
+	}
+
+	_, video, err := yt.LoadVideoMeta(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if video.Status.PublishAt == "" {
+		t.Error("PublishAt was dropped for a past time, so the video would stay private instead of publishing now")
+	}
+}
+
 func TestLoadVideoMetaPublishAtRequiresPrivate(t *testing.T) {
 	publishAt := time.Now().UTC().Add(48 * time.Hour).Format("2006-01-02T15:04:05-07:00")
 	config := yt.Config{

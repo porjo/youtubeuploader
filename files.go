@@ -156,6 +156,8 @@ func LoadVideoMeta(config Config) (*VideoMeta, *youtube.Video, error) {
 			} else {
 				if videoMeta.PublishAt.Before(time.Now()) {
 					fmt.Printf("publishAt (%s) was in the past!? Publishing now instead...\n", videoMeta.PublishAt)
+					// YouTube publishes a private video at once when publishAt is in the past
+					video.Status.PublishAt = time.Now().UTC().Format(ytDateLayout)
 				} else {
 					video.Status.PublishAt = videoMeta.PublishAt.UTC().Format(ytDateLayout)
 				}
